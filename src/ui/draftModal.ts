@@ -21,6 +21,7 @@ import {
 	renderScannedCanvas,
 	rotateCanvas90CW,
 } from "../scanner/canvasPipeline";
+import { enhanceDocumentRGBA } from "../scanner/docEnhancer";
 import {
 	createFullQuad,
 	detectDocumentQuad,
@@ -28,7 +29,6 @@ import {
 	orderQuadClockwise,
 	warpPerspectiveRGBA,
 } from "../scanner/perspective";
-import { enhanceDocumentRGBA } from "../scanner/docEnhancer";
 import {
 	ChatTurn,
 	DraftSnapSettings,
@@ -50,32 +50,40 @@ export interface DraftSnapModalCallbacks {
 
 type WorkbenchStage = "scan" | "richtext";
 type ScanSubTab = "crop" | "enhance";
-type RichTextSubTab = "preview" | "source";
+type RichTextSubTab = "preview" | "chat" | "source";
 
 type DragHandleKind =
 	| { type: "corner"; index: 0 | 1 | 2 | 3 }
 	| { type: "edge"; edgeIndex: 0 | 1 | 2 | 3 };
 
-const QUICK_TWEAK_PRESETS: Array<{ label: string; prompt: string }> = [
+export interface DraftVersionItem {
+	versionNumber: number;
+	userInstruction: string;
+	markdown: string;
+	createdAt: string;
+	autoRepaired: boolean;
+}
+
+const QUICK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
 	{
-		label: "大括号 → 层级列表",
-		prompt: "把草稿中用于文字/知识点分类的大括号统一改为清晰的 Obsidian 多级缩进列表（加粗分类标题），仅纯数学方程组保留 cases 公式。",
+		label: "大括号→层级列表",
+		prompt: "把草稿中用于文字或概念分类的大括号统一转为清晰的 Obsidian 多级缩进列表（加粗分类标题），仅纯数学方程组保留 cases 公式。",
 	},
 	{
-		label: "大括号 → LaTeX 公式组",
-		prompt: "把分类大括号结构统一改写为标准的块级 $$\\begin{cases} ... \\end{cases}$$ 公式组（中文务必包裹 \\text{}）。",
+		label: "大括号→cases公式",
+		prompt: "把草稿中的大括号分类结构统一转为块级 $$\\begin{cases} ... \\end{cases}$$ 公式组（所有中文包裹 \\text{}）。",
 	},
 	{
-		label: "大括号 → Mermaid导图",
-		prompt: "把草稿中的大括号树状分类结构转化为一个清晰的 ```mermaid\\nflowchart LR\\n...\\n``` 思维导图代码块，下方保留关键公式。",
+		label: "大括号→Mermaid导图",
+		prompt: "把草稿中的大括号树状分类结构转化为 ```mermaid\\nflowchart LR\\n...\\n``` 思维导图代码块，并在下方保留核心公式。",
 	},
 	{
-		label: "包装为 Callout 卡片",
-		prompt: "将整段内容整理进结构化的 Obsidian Callout 笔记卡片（例如 > [!note] 或 > [!summary] 标题），注意块内多行 $$ 公式每行开头都必须保留 > 前缀。",
+		label: "整理为Callout卡片",
+		prompt: "将内容整理进结构化的 Obsidian Callout 卡片（如 > [!note] 标题），块内多行 $$ 公式每一行开头保留 > 前缀。",
 	},
 	{
-		label: "理顺并精简步骤",
-		prompt: "保持所有核心公式与结论准确不变，理顺手写推导逻辑，去除重复凌乱的草稿碎语，添加简洁的小标题。",
+		label: "理顺并精简推导",
+		prompt: "保持所有公式与符号准确不变，理顺手写推导逻辑顺序，去除涂改碎语，添加清晰小标题。",
 	},
 ];
 
@@ -84,19 +92,20 @@ export class DraftSnapModal extends Modal {
 	private initialFile: File;
 	private renderComponent: Component;
 
-	// Image & Scan state
+	// Stage 1: Scan & Crop state
 	private workingCanvas: HTMLCanvasElement | null = null;
 	private quad: NormalizedQuad = createFullQuad();
 	private scanOptions: ScanEnhanceOptions;
 	private stage: WorkbenchStage = "scan";
 	private scanSubTab: ScanSubTab = "crop";
 
-	// Cached intermediate warped buffer for instant 60fps filter slider updates
+	// Cached warped RGBA buffer for smooth slider response
 	private cachedWarpedRgba: Uint8ClampedArray | null = null;
 	private cachedWarpedW = 0;
 	private cachedWarpedH = 0;
 	private cachedQuadSignature = "";
 	private previewCanvas: HTMLCanvasElement | null = null;
+	private previewImgWrapEl: HTMLElement | null = null;
 
 	// Crop canvas interaction state
 	private cropCanvasEl: HTMLCanvasElement | null = null;
@@ -113,18 +122,17 @@ export class DraftSnapModal extends Modal {
 	private pinchInitialScale = 1;
 	private panLastPos: { x: number; y: number } | null = null;
 
-	// Rich-text AI state
+	// Stage 2: Conversational Multi-Version AI Rich Text state
 	private richSubTab: RichTextSubTab = "preview";
-	private markdownText = "";
-	private markdownHistory: string[] = [];
-	private chatTurns: ChatTurn[] = [];
+	private versions: DraftVersionItem[] = [];
+	private selectedVersionIdx = -1;
+	private pendingPromptInput = "";
 	private visionImageUrl = "";
+	private visionImageDirty = true; // Re-generates scanned image thumbnail whenever user edits crop/filter in Stage 1
+	private showReferenceImage = false;
+
 	private isBusy = false;
 	private busyMessage = "";
-	private showReferenceImage = false;
-	private autoRepairedCurrentTurn = false;
-	private detectedMathErrors: string[] = [];
-
 	private sliderRafId: number | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 
@@ -169,12 +177,11 @@ export class DraftSnapModal extends Modal {
 
 	private async loadNewFile(file: File): Promise<void> {
 		try {
-			this.setBusy(true, "正在加载高清草稿图像...");
+			this.setBusy(true, "正在加载草稿图像...");
 			const maxDim = this.callbacks.getSettings().maxWorkingDimension || 2200;
 			this.workingCanvas = await loadImageToCanvas(file, maxDim);
 			this.invalidateWarpedCache();
 
-			// Try smart paper boundary detection; falls back cleanly to full/inset quad
 			const ctx = this.workingCanvas.getContext("2d", { willReadFrequently: true });
 			if (ctx) {
 				const imgData = ctx.getImageData(
@@ -206,6 +213,7 @@ export class DraftSnapModal extends Modal {
 	private invalidateWarpedCache(): void {
 		this.cachedWarpedRgba = null;
 		this.cachedQuadSignature = "";
+		this.visionImageDirty = true;
 	}
 
 	private resetZoomPan(): void {
@@ -220,6 +228,38 @@ export class DraftSnapModal extends Modal {
 		this.renderUI();
 	}
 
+	private getSelectedVersion(): DraftVersionItem | null {
+		if (
+			this.selectedVersionIdx >= 0 &&
+			this.selectedVersionIdx < this.versions.length
+		) {
+			return this.versions[this.selectedVersionIdx];
+		}
+		return null;
+	}
+
+	/**
+	 * Ensures `this.visionImageUrl` reflects the latest crop & CamScanner filter adjustments from Stage 1
+	 * without making any network calls.
+	 */
+	private ensureVisionSnapshotReady(): void {
+		if (!this.workingCanvas) return;
+		if (!this.visionImageDirty && this.visionImageUrl) return;
+
+		const effectiveOpts: ScanEnhanceOptions =
+			this.scanOptions.preset === "original"
+				? { preset: "magic", ...PRESET_DEFAULT_PARAMS.magic }
+				: this.scanOptions;
+		const cleanCanvas = renderScannedCanvas(
+			this.workingCanvas,
+			this.quad,
+			effectiveOpts,
+			1800
+		);
+		this.visionImageUrl = canvasToVisionDataUrl(cleanCanvas, 1800);
+		this.visionImageDirty = false;
+	}
+
 	private renderUI(): void {
 		if (this.resizeObserver) {
 			this.resizeObserver.disconnect();
@@ -229,14 +269,14 @@ export class DraftSnapModal extends Modal {
 		const { contentEl } = this;
 		contentEl.empty();
 
-		// Header Bar
+		// Compact Top Header
 		const header = contentEl.createDiv({ cls: "draftsnap-header" });
 		const titleArea = header.createDiv({ cls: "draftsnap-title-group" });
 		const iconSpan = titleArea.createSpan({ cls: "draftsnap-logo-icon" });
 		setIcon(iconSpan, this.stage === "scan" ? "scan" : "sparkles");
 		titleArea.createSpan({
 			cls: "draftsnap-title",
-			text: this.stage === "scan" ? "草稿裁剪与全能扫描" : "Obsidian 富文本预览与 AI 微调",
+			text: this.stage === "scan" ? "草稿裁剪与扫描修改区" : "AI 富文本对话与多版精修",
 		});
 
 		const headerActions = header.createDiv({ cls: "draftsnap-header-actions" });
@@ -245,9 +285,7 @@ export class DraftSnapModal extends Modal {
 			attr: { "aria-label": "打开大模型设置" },
 		});
 		setIcon(settingsBtn, "settings");
-		settingsBtn.addEventListener("click", () => {
-			this.callbacks.onOpenSettings();
-		});
+		settingsBtn.addEventListener("click", () => this.callbacks.onOpenSettings());
 
 		const closeBtn = headerActions.createEl("button", {
 			cls: "clickable-icon draftsnap-icon-btn",
@@ -268,7 +306,6 @@ export class DraftSnapModal extends Modal {
 			this.renderRichTextStage(contentEl);
 		}
 
-		// Busy Overlay
 		if (this.isBusy) {
 			const overlay = contentEl.createDiv({ cls: "draftsnap-busy-overlay" });
 			const card = overlay.createDiv({ cls: "draftsnap-busy-card" });
@@ -278,17 +315,16 @@ export class DraftSnapModal extends Modal {
 	}
 
 	// =========================================================================
-	// STAGE 1: PERSPECTIVE CROP + CAMSCANNER ENHANCEMENT WORKBENCH
+	// STAGE 1: SCAN & CROP MODIFICATION AREA (修改区)
 	// =========================================================================
 
 	private renderScanStage(root: HTMLElement): void {
-		// Top Segmented Switcher + Quick Tool Buttons
 		const topBar = root.createDiv({ cls: "draftsnap-subbar" });
 
 		const segGroup = topBar.createDiv({ cls: "draftsnap-segmented" });
 		const cropTabBtn = segGroup.createEl("button", {
 			cls: `draftsnap-seg-btn ${this.scanSubTab === "crop" ? "is-active" : ""}`,
-			text: "1. 裁剪与透视",
+			text: "1.裁剪透视",
 		});
 		cropTabBtn.addEventListener("click", () => {
 			this.scanSubTab = "crop";
@@ -297,7 +333,7 @@ export class DraftSnapModal extends Modal {
 
 		const enhanceTabBtn = segGroup.createEl("button", {
 			cls: `draftsnap-seg-btn ${this.scanSubTab === "enhance" ? "is-active" : ""}`,
-			text: "2. 扫描增强与放大",
+			text: "2.扫描缩放",
 		});
 		enhanceTabBtn.addEventListener("click", () => {
 			this.scanSubTab = "enhance";
@@ -312,11 +348,10 @@ export class DraftSnapModal extends Modal {
 		this.createSmallToolBtn(toolsRow, "image", "相册", () => {
 			triggerImageInput("gallery", (f) => this.loadNewFile(f));
 		});
-		this.createSmallToolBtn(toolsRow, "rotate-cw", "旋转90°", () => {
+		this.createSmallToolBtn(toolsRow, "rotate-cw", "旋转", () => {
 			if (!this.workingCanvas) return;
 			this.workingCanvas = rotateCanvas90CW(this.workingCanvas);
 			this.invalidateWarpedCache();
-			// Rotate normalized quad 90° clockwise: (x, y) -> (1 - y, x)
 			this.quad = orderQuadClockwise([
 				{ x: 1 - this.quad[3].y, y: this.quad[3].x },
 				{ x: 1 - this.quad[0].y, y: this.quad[0].x },
@@ -327,7 +362,7 @@ export class DraftSnapModal extends Modal {
 		});
 
 		if (this.scanSubTab === "crop") {
-			this.createSmallToolBtn(toolsRow, "scan-line", "自动寻边", () => {
+			this.createSmallToolBtn(toolsRow, "scan-line", "寻边", () => {
 				if (!this.workingCanvas) return;
 				const ctx = this.workingCanvas.getContext("2d", { willReadFrequently: true });
 				if (ctx) {
@@ -356,7 +391,7 @@ export class DraftSnapModal extends Modal {
 				this.zoomScale = Math.min(4, +(this.zoomScale + 0.5).toFixed(2));
 				this.applyPreviewTransform();
 			});
-			this.createSmallToolBtn(toolsRow, "minimize-2", "复位视图", () => {
+			this.createSmallToolBtn(toolsRow, "minimize-2", "复位", () => {
 				this.resetZoomPan();
 				this.applyPreviewTransform();
 			});
@@ -394,68 +429,543 @@ export class DraftSnapModal extends Modal {
 					preset: p.id,
 					...PRESET_DEFAULT_PARAMS[p.id],
 				};
-				// Automatically switch to enhance preview so user immediately sees the CamScanner effect!
+				this.visionImageDirty = true;
 				this.scanSubTab = "enhance";
 				this.renderUI();
 			});
 		}
 
-		// Fine-tune Sliders + Optional AI Auto-Tune for Scan Parameters
 		if (this.scanSubTab === "enhance" && this.scanOptions.preset !== "original") {
 			const slidersRow = filterPanel.createDiv({ cls: "draftsnap-sliders-row" });
 
 			this.createCompactSlider(
 				slidersRow,
-				"去阴影漂白",
+				"去阴影",
 				this.scanOptions.whitenStrength,
 				(val) => {
 					this.scanOptions.whitenStrength = val;
+					this.visionImageDirty = true;
 					this.schedulePreviewRefresh();
 				}
 			);
 
 			this.createCompactSlider(
 				slidersRow,
-				"笔画加深",
+				"加深",
 				this.scanOptions.contrastStrength,
 				(val) => {
 					this.scanOptions.contrastStrength = val;
+					this.visionImageDirty = true;
 					this.schedulePreviewRefresh();
 				}
 			);
 
 			const aiTuneBtn = slidersRow.createEl("button", {
 				cls: "draftsnap-chip-btn draftsnap-ai-tune-btn",
-				text: "🪄 AI 自动调参",
-				attr: { title: "让大模型根据纸张光影与字迹深浅推荐最佳扫描参数" },
+				text: "🪄 AI调参",
 			});
 			aiTuneBtn.addEventListener("click", () => this.runAIScanParameterTuning());
 		} else if (this.scanSubTab === "crop") {
 			const hintEl = filterPanel.createDiv({ cls: "draftsnap-crop-hint" });
-			hintEl.setText("💡 拖动四角可拉正斜拍草稿（带放大镜）；拖动四边中点可快速平移裁剪，点击上方滤镜立即查看扫描王效果。");
+			hintEl.setText("拖动四角可梯形拉正（带放大镜），点上方滤镜预览全能扫描效果。");
 		}
 
-		// Bottom Primary Action Bar
+		// Bottom Two Purple Primary Buttons (Strictly Equal 50/50 Grid, Zero Overflow)
 		const footer = root.createDiv({ cls: "draftsnap-footer" });
 
 		const insertImgBtn = footer.createEl("button", {
-			cls: "draftsnap-btn draftsnap-btn-secondary",
+			cls: "draftsnap-btn draftsnap-btn-purple",
 		});
 		const imgIcon = insertImgBtn.createSpan({ cls: "draftsnap-btn-icon" });
 		setIcon(imgIcon, "image-down");
-		insertImgBtn.createSpan({ text: "直接插入扫描图（电路图等）" });
+		insertImgBtn.createSpan({ cls: "draftsnap-btn-label", text: "直接插入扫描图" });
 		insertImgBtn.addEventListener("click", () => this.handleExportAndInsertImage());
 
-		const toRichTextBtn = footer.createEl("button", {
-			cls: "draftsnap-btn draftsnap-btn-primary mod-cta",
+		const enterRichTextBtn = footer.createEl("button", {
+			cls: "draftsnap-btn draftsnap-btn-purple",
 		});
-		const aiIcon = toRichTextBtn.createSpan({ cls: "draftsnap-btn-icon" });
-		setIcon(aiIcon, "sparkles");
-		toRichTextBtn.createSpan({ text: "AI 转为富文本（公式/大括号）" });
-		toRichTextBtn.addEventListener("click", () => this.handleConvertToRichText());
+		const aiIcon = enterRichTextBtn.createSpan({ cls: "draftsnap-btn-icon" });
+		setIcon(aiIcon, "message-square-plus");
+		enterRichTextBtn.createSpan({
+			cls: "draftsnap-btn-label",
+			text: this.versions.length > 0 ? `AI 富文本 (${this.versions.length}版)` : "AI 富文本对话",
+		});
+		// Enters conversational AI workbench WAITING to send (does NOT auto-fire API!)
+		enterRichTextBtn.addEventListener("click", () => {
+			this.ensureVisionSnapshotReady();
+			this.stage = "richtext";
+			this.renderUI();
+		});
 	}
 
-	private previewImgWrapEl: HTMLElement | null = null;
+	// =========================================================================
+	// STAGE 2: AI CONVERSATIONAL WORKBENCH + MULTI-VERSION PICKER
+	// =========================================================================
+
+	private renderRichTextStage(root: HTMLElement): void {
+		this.ensureVisionSnapshotReady();
+		const selectedVer = this.getSelectedVersion();
+
+		// Subbar: View Mode Tabs + Reference Draft Toggle + Copy
+		const topBar = root.createDiv({ cls: "draftsnap-subbar" });
+
+		if (this.versions.length > 0) {
+			const segGroup = topBar.createDiv({ cls: "draftsnap-segmented" });
+
+			const previewTabBtn = segGroup.createEl("button", {
+				cls: `draftsnap-seg-btn ${this.richSubTab === "preview" ? "is-active" : ""}`,
+				text: "👁️ 预览",
+			});
+			previewTabBtn.addEventListener("click", () => {
+				this.richSubTab = "preview";
+				this.renderUI();
+			});
+
+			const chatTabBtn = segGroup.createEl("button", {
+				cls: `draftsnap-seg-btn ${this.richSubTab === "chat" ? "is-active" : ""}`,
+				text: `💬 历史(${this.versions.length})`,
+			});
+			chatTabBtn.addEventListener("click", () => {
+				this.richSubTab = "chat";
+				this.renderUI();
+			});
+
+			const sourceTabBtn = segGroup.createEl("button", {
+				cls: `draftsnap-seg-btn ${this.richSubTab === "source" ? "is-active" : ""}`,
+				text: "✏️ 源码",
+			});
+			sourceTabBtn.addEventListener("click", () => {
+				this.richSubTab = "source";
+				this.renderUI();
+			});
+		} else {
+			topBar.createSpan({
+				cls: "draftsnap-waiting-badge",
+				text: "✨ 待发送：可先输入排版要求，或直接点击发送开始识别",
+			});
+		}
+
+		const rightTools = topBar.createDiv({ cls: "draftsnap-tool-chips" });
+		const refToggleBtn = rightTools.createEl("button", {
+			cls: `draftsnap-chip-btn ${this.showReferenceImage ? "is-active" : ""}`,
+			text: this.showReferenceImage ? "收起草稿" : "查看草稿",
+		});
+		refToggleBtn.addEventListener("click", () => {
+			this.showReferenceImage = !this.showReferenceImage;
+			this.renderUI();
+		});
+
+		if (selectedVer) {
+			this.createSmallToolBtn(rightTools, "copy", "复制此版", async () => {
+				await navigator.clipboard.writeText(selectedVer.markdown);
+				new Notice(`已复制第 ${selectedVer.versionNumber} 版 Markdown`);
+			});
+		}
+
+		// Multi-Version Selector Pill Bar (Freely select ANY generated version V1, V2, V3...)
+		if (this.versions.length > 0) {
+			const verBar = root.createDiv({ cls: "draftsnap-version-bar" });
+			verBar.createSpan({ cls: "draftsnap-version-bar-label", text: "选择版本：" });
+			const verList = verBar.createDiv({ cls: "draftsnap-version-pills" });
+
+			this.versions.forEach((v, idx) => {
+				const isCurrent = idx === this.selectedVersionIdx;
+				const pill = verList.createEl("button", {
+					cls: `draftsnap-version-pill ${isCurrent ? "is-selected" : ""}`,
+					text: `第 ${v.versionNumber} 版`,
+					attr: {
+						title: `${v.createdAt} - ${v.userInstruction}`,
+					},
+				});
+				pill.addEventListener("click", () => {
+					this.selectedVersionIdx = idx;
+					if (this.richSubTab === "chat") {
+						this.richSubTab = "preview";
+					}
+					this.renderUI();
+				});
+			});
+		}
+
+		// Collapsible Reference Image Strip
+		if ((this.showReferenceImage || this.versions.length === 0) && this.visionImageUrl) {
+			const refBox = root.createDiv({
+				cls: `draftsnap-ref-image-box ${this.versions.length === 0 ? "is-initial" : ""}`,
+			});
+			refBox.createEl("img", {
+				cls: "draftsnap-ref-img",
+				attr: { src: this.visionImageUrl, alt: "待识别扫描草稿" },
+			});
+		}
+
+		const errorBannerHost = root.createDiv({ cls: "draftsnap-error-banner-host" });
+
+		// Center Body
+		const mainArea = root.createDiv({ cls: "draftsnap-richtext-body" });
+
+		if (this.versions.length === 0) {
+			// Waiting-to-send empty conversational welcome card
+			const welcome = mainArea.createDiv({ cls: "draftsnap-chat-welcome" });
+			welcome.createEl("div", {
+				cls: "draftsnap-welcome-title",
+				text: "草稿扫描图已就绪，等待你的指令",
+			});
+			welcome.createEl("div", {
+				cls: "draftsnap-welcome-desc",
+				text: "你可以先在下方输入补充说明（或点选快捷标签），再点「发送」；不填直接点「发送」则自动按标准 Obsidian 公式与大括号规范识别全文。生成后可多轮精修，并自由挑选任意一版插入笔记。",
+			});
+		} else if (this.richSubTab === "chat") {
+			// Full Multi-Turn Conversation Timeline with Per-Version Pick & Insert buttons
+			const timeline = mainArea.createDiv({ cls: "draftsnap-chat-timeline" });
+			this.versions.forEach((ver, idx) => {
+				const isSelected = idx === this.selectedVersionIdx;
+				const turnGroup = timeline.createDiv({ cls: "draftsnap-turn-group" });
+
+				// User instruction bubble
+				const userBubble = turnGroup.createDiv({ cls: "draftsnap-bubble-user" });
+				userBubble.createSpan({
+					cls: "draftsnap-bubble-meta",
+					text: `你 · ${ver.createdAt}`,
+				});
+				userBubble.createDiv({
+					cls: "draftsnap-bubble-text",
+					text: ver.userInstruction,
+				});
+
+				// Assistant version card
+				const aiCard = turnGroup.createDiv({
+					cls: `draftsnap-version-card ${isSelected ? "is-selected" : ""}`,
+				});
+				const cardHead = aiCard.createDiv({ cls: "draftsnap-version-card-head" });
+				cardHead.createSpan({
+					cls: "draftsnap-version-card-title",
+					text: `✨ 第 ${ver.versionNumber} 版 ${isSelected ? "（当前选中）" : ""}`,
+				});
+
+				const cardBtns = cardHead.createDiv({ cls: "draftsnap-version-card-actions" });
+				const previewThisBtn = cardBtns.createEl("button", {
+					cls: "draftsnap-chip-btn",
+					text: "预览此版",
+				});
+				previewThisBtn.addEventListener("click", () => {
+					this.selectedVersionIdx = idx;
+					this.richSubTab = "preview";
+					this.renderUI();
+				});
+
+				const useThisBtn = cardBtns.createEl("button", {
+					cls: "draftsnap-chip-btn is-active",
+					text: "插入此版",
+				});
+				useThisBtn.addEventListener("click", () => {
+					void this.insertVersionToNote(ver);
+				});
+
+				const snippet = aiCard.createEl("pre", { cls: "draftsnap-version-snippet" });
+				snippet.setText(
+					ver.markdown.length > 260
+						? ver.markdown.slice(0, 260) + "\n..."
+						: ver.markdown
+				);
+			});
+		} else if (this.richSubTab === "preview" && selectedVer) {
+			const verNote = mainArea.createDiv({ cls: "draftsnap-current-ver-banner" });
+			verNote.setText(
+				`当前预览：第 ${selectedVer.versionNumber} 版（指令：${selectedVer.userInstruction}）`
+			);
+			const renderedBox = mainArea.createDiv({
+				cls: "draftsnap-markdown-preview markdown-rendered",
+			});
+			void this.renderObsidianPreviewAndVerifyMath(renderedBox, errorBannerHost, selectedVer);
+		} else if (this.richSubTab === "source" && selectedVer) {
+			const verNote = mainArea.createDiv({ cls: "draftsnap-current-ver-banner" });
+			verNote.setText(`正在编辑第 ${selectedVer.versionNumber} 版 Markdown 源码（修改实时保存在此版中）`);
+			const textarea = mainArea.createEl("textarea", {
+				cls: "draftsnap-source-editor",
+				attr: {
+					spellcheck: "false",
+					placeholder: "在此直接手动微调当前版本的 Markdown 与 LaTeX 公式...",
+				},
+			});
+			textarea.value = selectedVer.markdown;
+			textarea.addEventListener("input", () => {
+				selectedVer.markdown = textarea.value;
+			});
+		}
+
+		// Conversational Input & Quick Chips Panel
+		const aiTweakPanel = root.createDiv({ cls: "draftsnap-ai-panel" });
+
+		const quickChipsRow = aiTweakPanel.createDiv({ cls: "draftsnap-quick-chips" });
+		for (const item of QUICK_PROMPT_CHIPS) {
+			const chip = quickChipsRow.createEl("button", {
+				cls: "draftsnap-quick-pill",
+				text: `+ ${item.label}`,
+				attr: { title: "点击填入输入框，可继续补充后再点发送" },
+			});
+			chip.addEventListener("click", () => {
+				this.pendingPromptInput = this.pendingPromptInput.trim()
+					? `${this.pendingPromptInput.trim()}；${item.prompt}`
+					: item.prompt;
+				chatInput.value = this.pendingPromptInput;
+				chatInput.focus();
+			});
+		}
+
+		const chatRow = aiTweakPanel.createDiv({ cls: "draftsnap-chat-row" });
+		const chatInput = chatRow.createEl("input", {
+			type: "text",
+			cls: "draftsnap-chat-input",
+			attr: {
+				placeholder:
+					this.versions.length === 0
+						? "可选填要求（留空点发送即默认识别全文）..."
+						: `基于第 ${selectedVer?.versionNumber ?? this.versions.length} 版继续提要求生成新版...`,
+			},
+		});
+		chatInput.value = this.pendingPromptInput;
+		chatInput.addEventListener("input", () => {
+			this.pendingPromptInput = chatInput.value;
+		});
+
+		const sendBtn = chatRow.createEl("button", {
+			cls: "draftsnap-send-btn draftsnap-btn-purple",
+			text: this.versions.length === 0 ? "发送识别" : "发送精修",
+		});
+
+		const handleSend = () => {
+			const rawInstruction = this.pendingPromptInput.trim();
+			void this.handleSendConversationTurn(rawInstruction);
+		};
+
+		sendBtn.addEventListener("click", handleSend);
+		chatInput.addEventListener("keydown", (e: KeyboardEvent) => {
+			if (e.key === "Enter" && !e.isComposing) {
+				e.preventDefault();
+				handleSend();
+			}
+		});
+
+		// Bottom Two Purple Primary Buttons (Left: Return to Modify Area; Right: Insert Selected Version / Start Send)
+		const footer = root.createDiv({ cls: "draftsnap-footer" });
+
+		const backToModifyBtn = footer.createEl("button", {
+			cls: "draftsnap-btn draftsnap-btn-purple",
+		});
+		const backIcon = backToModifyBtn.createSpan({ cls: "draftsnap-btn-icon" });
+		setIcon(backIcon, "arrow-left");
+		backToModifyBtn.createSpan({ cls: "draftsnap-btn-label", text: "返回修改区" });
+		backToModifyBtn.addEventListener("click", () => {
+			this.stage = "scan";
+			this.renderUI();
+		});
+
+		const rightActionBtn = footer.createEl("button", {
+			cls: "draftsnap-btn draftsnap-btn-purple",
+		});
+		if (selectedVer) {
+			const checkIcon = rightActionBtn.createSpan({ cls: "draftsnap-btn-icon" });
+			setIcon(checkIcon, "check");
+			rightActionBtn.createSpan({
+				cls: "draftsnap-btn-label",
+				text: `插入第 ${selectedVer.versionNumber} 版`,
+			});
+			rightActionBtn.addEventListener("click", () => {
+				void this.insertVersionToNote(selectedVer);
+			});
+		} else {
+			const sparkIcon = rightActionBtn.createSpan({ cls: "draftsnap-btn-icon" });
+			setIcon(sparkIcon, "send");
+			rightActionBtn.createSpan({
+				cls: "draftsnap-btn-label",
+				text: "开始 AI 识别",
+			});
+			rightActionBtn.addEventListener("click", handleSend);
+		}
+	}
+
+	/**
+	 * Executes either the initial recognition turn (creating Version 1)
+	 * or a refinement turn based on the currently selected version (creating Version N+1).
+	 */
+	private async handleSendConversationTurn(userInstruction: string): Promise<void> {
+		const settings = this.callbacks.getSettings();
+		const validationErr = validateLLMSettings(settings);
+		if (validationErr) {
+			new Notice(validationErr);
+			this.callbacks.onOpenSettings();
+			return;
+		}
+
+		this.ensureVisionSnapshotReady();
+		if (!this.visionImageUrl) {
+			new Notice("草稿图像尚未准备好");
+			return;
+		}
+
+		const baseVer = this.getSelectedVersion();
+		const isFirstTurn = !baseVer;
+
+		if (!isFirstTurn && !userInstruction) {
+			new Notice("请输入本轮精修要求，或点选上方快捷标签后再发送");
+			return;
+		}
+
+		const nextVerNum = this.versions.length + 1;
+		const displayInstruction = isFirstTurn
+			? userInstruction || "默认智能识别（公式 + 文字 + 大括号排版）"
+			: `基于第 ${baseVer.versionNumber} 版：${userInstruction}`;
+
+		try {
+			this.setBusy(
+				true,
+				isFirstTurn
+					? `正在使用 ${settings.modelName} 生成第 1 版富文本...`
+					: `正在基于第 ${baseVer.versionNumber} 版精修生成第 ${nextVerNum} 版...`
+			);
+
+			let turns: ChatTurn[];
+			if (isFirstTurn) {
+				turns = [
+					{
+						role: "user",
+						text: buildInitialRecognitionPrompt(userInstruction),
+						imageDataUrl: this.visionImageUrl,
+					},
+				];
+			} else {
+				turns = [
+					{
+						role: "user",
+						text: buildInitialRecognitionPrompt(),
+						imageDataUrl: this.visionImageUrl,
+					},
+					{
+						role: "assistant",
+						text: baseVer.markdown,
+					},
+					{
+						role: "user",
+						text: buildRefinementPrompt(baseVer.markdown, userInstruction),
+					},
+				];
+			}
+
+			const rawMd = await callVisionLLM(settings, turns);
+			const sanitized = sanitizeObsidianMarkdown(rawMd);
+
+			const newVer: DraftVersionItem = {
+				versionNumber: nextVerNum,
+				userInstruction: displayInstruction,
+				markdown: sanitized,
+				createdAt: formatTimeHHMM(),
+				autoRepaired: false,
+			};
+
+			this.versions.push(newVer);
+			this.selectedVersionIdx = this.versions.length - 1;
+			this.pendingPromptInput = "";
+			this.showReferenceImage = false;
+			this.richSubTab = "preview";
+		} catch (err) {
+			new Notice(`AI 请求失败：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			this.setBusy(false);
+		}
+	}
+
+	private async insertVersionToNote(ver: DraftVersionItem): Promise<void> {
+		try {
+			const finalClean = sanitizeObsidianMarkdown(ver.markdown);
+			await this.callbacks.onInsertMarkdown(finalClean);
+			new Notice(`✅ 已将第 ${ver.versionNumber} 版富文本插入当前笔记`);
+			this.close();
+		} catch (err) {
+			new Notice(`插入笔记失败：${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	private async renderObsidianPreviewAndVerifyMath(
+		container: HTMLElement,
+		bannerHost: HTMLElement,
+		ver: DraftVersionItem
+	): Promise<void> {
+		container.empty();
+		bannerHost.empty();
+
+		const sourcePath = this.callbacks.getActiveSourcePath();
+		await MarkdownRenderer.render(
+			this.app,
+			ver.markdown || "*（暂无内容）*",
+			container,
+			sourcePath,
+			this.renderComponent
+		);
+
+		await new Promise((r) => window.setTimeout(r, 80));
+
+		const errorNodes = Array.from(
+			container.querySelectorAll("mjx-merror, .math-error, span.mjx-error")
+		);
+		const brokenSnippets = errorNodes
+			.map((el) => (el.getAttribute("title") || el.textContent || "").trim())
+			.filter(Boolean);
+
+		if (brokenSnippets.length > 0) {
+			if (!ver.autoRepaired && !this.isBusy) {
+				ver.autoRepaired = true;
+				void this.repairMathForVersion(ver, brokenSnippets);
+				return;
+			}
+
+			const warnBar = bannerHost.createDiv({ cls: "draftsnap-math-warn" });
+			warnBar.createSpan({
+				text: `⚠️ 第 ${ver.versionNumber} 版检测到 ${brokenSnippets.length} 处公式语法异常`,
+			});
+			const fixBtn = warnBar.createEl("button", {
+				cls: "draftsnap-chip-btn",
+				text: "🔧 AI 修复此版公式",
+			});
+			fixBtn.addEventListener("click", () => {
+				void this.repairMathForVersion(ver, brokenSnippets);
+			});
+		}
+	}
+
+	private async repairMathForVersion(
+		ver: DraftVersionItem,
+		brokenSnippets: string[]
+	): Promise<void> {
+		const settings = this.callbacks.getSettings();
+		try {
+			this.setBusy(true, `正在自动修复第 ${ver.versionNumber} 版的 LaTeX 公式语法...`);
+			const repairPrompt = buildMathErrorRepairPrompt(ver.markdown, brokenSnippets);
+			const turns: ChatTurn[] = [
+				...(this.visionImageUrl
+					? [
+							{
+								role: "user" as const,
+								text: buildInitialRecognitionPrompt(),
+								imageDataUrl: this.visionImageUrl,
+							},
+						]
+					: []),
+				{ role: "assistant", text: ver.markdown },
+				{ role: "user", text: repairPrompt },
+			];
+			const repairedRaw = await callVisionLLM(settings, turns);
+			ver.markdown = sanitizeObsidianMarkdown(repairedRaw);
+			new Notice(`已自动修复第 ${ver.versionNumber} 版公式语法`);
+		} catch (err) {
+			new Notice(`公式自动修复未成功，可切换源码微调：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			this.setBusy(false);
+		}
+	}
+
+	// =========================================================================
+	// ENHANCE PREVIEW ZOOM / PAN & CROP CANVAS LOGIC
+	// =========================================================================
 
 	private mountEnhancedPreviewViewport(viewport: HTMLElement): void {
 		viewport.addClass("is-zoomable");
@@ -466,7 +976,6 @@ export class DraftSnapModal extends Modal {
 		this.refreshEnhancedPreviewSync();
 		this.applyPreviewTransform();
 
-		// Wheel zoom for desktop
 		viewport.addEventListener(
 			"wheel",
 			(e: WheelEvent) => {
@@ -482,7 +991,6 @@ export class DraftSnapModal extends Modal {
 			{ passive: false }
 		);
 
-		// Multi-pointer pinch-to-zoom + single-finger pan
 		viewport.addEventListener("pointerdown", (e: PointerEvent) => {
 			viewport.setPointerCapture(e.pointerId);
 			this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -552,7 +1060,8 @@ export class DraftSnapModal extends Modal {
 		if (!this.workingCanvas || !this.previewCanvas) return;
 
 		const PREVIEW_MAX_DIM = 1050;
-		const quadSig = JSON.stringify(this.quad) + `_${this.workingCanvas.width}x${this.workingCanvas.height}`;
+		const quadSig =
+			JSON.stringify(this.quad) + `_${this.workingCanvas.width}x${this.workingCanvas.height}`;
 
 		if (!this.cachedWarpedRgba || this.cachedQuadSignature !== quadSig) {
 			const ctx = this.workingCanvas.getContext("2d", { willReadFrequently: true });
@@ -587,16 +1096,16 @@ export class DraftSnapModal extends Modal {
 		const pCtx = this.previewCanvas.getContext("2d");
 		if (pCtx) {
 			pCtx.putImageData(
-				new ImageData(new Uint8ClampedArray(enhanced), this.cachedWarpedW, this.cachedWarpedH),
+				new ImageData(
+					new Uint8ClampedArray(enhanced),
+					this.cachedWarpedW,
+					this.cachedWarpedH
+				),
 				0,
 				0
 			);
 		}
 	}
-
-	// =========================================================================
-	// INTERACTIVE 4-POINT PERSPECTIVE CROP CANVAS + TOUCH MAGNIFIER LOUPE
-	// =========================================================================
 
 	private mountInteractiveCropCanvas(viewport: HTMLElement): void {
 		const canvas = viewport.createEl("canvas", { cls: "draftsnap-crop-canvas" });
@@ -606,8 +1115,8 @@ export class DraftSnapModal extends Modal {
 			if (!this.cropCanvasEl) return;
 			const rect = viewport.getBoundingClientRect();
 			const dpr = window.devicePixelRatio || 1;
-			const cssW = Math.max(240, Math.floor(rect.width));
-			const cssH = Math.max(220, Math.floor(rect.height));
+			const cssW = Math.max(200, Math.floor(rect.width));
+			const cssH = Math.max(180, Math.floor(rect.height));
 			canvas.width = Math.round(cssW * dpr);
 			canvas.height = Math.round(cssH * dpr);
 			canvas.style.width = `${cssW}px`;
@@ -690,7 +1199,6 @@ export class DraftSnapModal extends Modal {
 			y: offsetY + p.y * drawH,
 		}));
 
-		// Generous 32px touch radius on mobile, 22px on desktop
 		const hitRadius = Platform.isMobile ? 34 : 24;
 
 		let bestCorner: 0 | 1 | 2 | 3 | null = null;
@@ -706,7 +1214,6 @@ export class DraftSnapModal extends Modal {
 			return { type: "corner", index: bestCorner };
 		}
 
-		// Test 4 edge midpoint handles
 		let bestEdge: 0 | 1 | 2 | 3 | null = null;
 		bestDist = hitRadius;
 		for (let i = 0; i < 4; i++) {
@@ -742,7 +1249,7 @@ export class DraftSnapModal extends Modal {
 		ctx.scale(dpr, dpr);
 		ctx.clearRect(0, 0, cssW, cssH);
 
-		const pad = Platform.isMobile ? 22 : 20;
+		const pad = Platform.isMobile ? 18 : 20;
 		const availW = Math.max(40, cssW - pad * 2);
 		const availH = Math.max(40, cssH - pad * 2);
 		const scale = Math.min(availW / src.width, availH / src.height);
@@ -753,7 +1260,6 @@ export class DraftSnapModal extends Modal {
 
 		this.cropLayout = { offsetX, offsetY, drawW, drawH };
 
-		// Draw base photo
 		ctx.drawImage(src, offsetX, offsetY, drawW, drawH);
 
 		const pts = this.quad.map((p) => ({
@@ -761,7 +1267,6 @@ export class DraftSnapModal extends Modal {
 			y: offsetY + p.y * drawH,
 		}));
 
-		// Draw darkened exterior mask using even-odd rule
 		ctx.save();
 		ctx.fillStyle = "rgba(0, 0, 0, 0.52)";
 		ctx.beginPath();
@@ -774,7 +1279,6 @@ export class DraftSnapModal extends Modal {
 		ctx.fill("evenodd");
 		ctx.restore();
 
-		// Draw subtle 3x3 alignment grid inside quad
 		ctx.save();
 		ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
 		ctx.lineWidth = 1;
@@ -807,8 +1311,7 @@ export class DraftSnapModal extends Modal {
 		}
 		ctx.restore();
 
-		// Draw quad outline
-		ctx.strokeStyle = "#18c99e";
+		ctx.strokeStyle = "#a855f7";
 		ctx.lineWidth = 2.4;
 		ctx.beginPath();
 		ctx.moveTo(pts[0].x, pts[0].y);
@@ -818,7 +1321,6 @@ export class DraftSnapModal extends Modal {
 		ctx.closePath();
 		ctx.stroke();
 
-		// Draw 4 edge-midpoint pill handles
 		for (let i = 0; i < 4; i++) {
 			const j = (i + 1) % 4;
 			const mx = (pts[i].x + pts[j].x) * 0.5;
@@ -827,39 +1329,39 @@ export class DraftSnapModal extends Modal {
 
 			ctx.beginPath();
 			ctx.arc(mx, my, isActive ? 7.5 : 5.5, 0, Math.PI * 2);
-			ctx.fillStyle = isActive ? "#18c99e" : "#ffffff";
+			ctx.fillStyle = isActive ? "#9333ea" : "#ffffff";
 			ctx.fill();
 			ctx.lineWidth = 2;
-			ctx.strokeStyle = "#18c99e";
+			ctx.strokeStyle = "#9333ea";
 			ctx.stroke();
 		}
 
-		// Draw 4 corner handles
 		const cornerR = Platform.isMobile ? 10 : 8.5;
 		for (let i = 0; i < 4; i++) {
 			const isActive = this.activeDrag?.type === "corner" && this.activeDrag.index === i;
 			ctx.beginPath();
 			ctx.arc(pts[i].x, pts[i].y, isActive ? cornerR + 3 : cornerR, 0, Math.PI * 2);
-			ctx.fillStyle = isActive ? "rgba(24, 201, 158, 0.35)" : "rgba(255, 255, 255, 0.92)";
+			ctx.fillStyle = isActive ? "rgba(168, 85, 247, 0.35)" : "rgba(255, 255, 255, 0.92)";
 			ctx.fill();
 			ctx.lineWidth = 3;
-			ctx.strokeStyle = "#18c99e";
+			ctx.strokeStyle = "#9333ea";
 			ctx.stroke();
 
 			ctx.beginPath();
 			ctx.arc(pts[i].x, pts[i].y, 2.5, 0, Math.PI * 2);
-			ctx.fillStyle = "#0e876a";
+			ctx.fillStyle = "#6b21a8";
 			ctx.fill();
 		}
 
-		// CamScanner Touch Magnifier Loupe when dragging a corner handle!
 		if (this.activeDrag && this.activeDrag.type === "corner") {
 			const cornerNorm = this.quad[this.activeDrag.index];
 			const cornerCss = pts[this.activeDrag.index];
-			const loupeR = 48;
-			// Place loupe top-left unless finger is near top-left, then place top-right
-			const loupeCx = cornerCss.x < cssW * 0.45 && cornerCss.y < cssH * 0.45 ? cssW - loupeR - 14 : loupeR + 14;
-			const loupeCy = loupeR + 14;
+			const loupeR = 46;
+			const loupeCx =
+				cornerCss.x < cssW * 0.45 && cornerCss.y < cssH * 0.45
+					? cssW - loupeR - 12
+					: loupeR + 12;
+			const loupeCy = loupeR + 12;
 
 			ctx.save();
 			ctx.beginPath();
@@ -886,8 +1388,7 @@ export class DraftSnapModal extends Modal {
 				loupeR * 2
 			);
 
-			// Crosshair inside loupe
-			ctx.strokeStyle = "#18c99e";
+			ctx.strokeStyle = "#a855f7";
 			ctx.lineWidth = 1.6;
 			ctx.beginPath();
 			ctx.moveTo(loupeCx - 14, loupeCy);
@@ -897,7 +1398,6 @@ export class DraftSnapModal extends Modal {
 			ctx.stroke();
 			ctx.restore();
 
-			// Loupe outer border ring
 			ctx.beginPath();
 			ctx.arc(loupeCx, loupeCy, loupeR, 0, Math.PI * 2);
 			ctx.lineWidth = 3;
@@ -907,10 +1407,6 @@ export class DraftSnapModal extends Modal {
 
 		ctx.restore();
 	}
-
-	// =========================================================================
-	// AI AUTO-TUNE FOR CAMSCANNER PARAMETERS (PURE IMAGE TRACK)
-	// =========================================================================
 
 	private async runAIScanParameterTuning(): Promise<void> {
 		if (!this.workingCanvas) return;
@@ -924,7 +1420,6 @@ export class DraftSnapModal extends Modal {
 
 		try {
 			this.setBusy(true, "AI 正在分析纸张光影与笔迹浓度...");
-			// Send current cropped raw view (compact 1000px) so LLM inspects true shadow & pencil lightness
 			const rawCropped = renderScannedCanvas(
 				this.workingCanvas,
 				this.quad,
@@ -941,7 +1436,7 @@ export class DraftSnapModal extends Modal {
 						text: `分析这张手写草稿的纸底阴影程度、是否有彩色批注笔（红/蓝笔）、以及铅笔/墨水线条深浅。
 请只返回一个 JSON 对象推荐最佳扫描增强参数，格式严格如下：
 {"preset":"magic"|"lighten"|"bw","whitenStrength":40到92的整数,"contrastStrength":30到90的整数,"sharpenStrength":30到80的整数}
-规则：有红蓝彩笔或普通电路手稿优先 "magic"；极浅铅笔稿且怕断线用适当高 contrastStrength；纯黑水笔高反差文档可用 "magic" 或 "bw"。只输出 JSON。`,
+只输出 JSON。`,
 					},
 				],
 				"You are an image document scanner calibration assistant. Output valid JSON only."
@@ -951,14 +1446,23 @@ export class DraftSnapModal extends Modal {
 			if (jsonMatch) {
 				const parsed = JSON.parse(jsonMatch[0]);
 				const validPresets: ScanFilterPreset[] = ["magic", "lighten", "bw"];
-				const p: ScanFilterPreset = validPresets.includes(parsed.preset) ? parsed.preset : "magic";
+				const p: ScanFilterPreset = validPresets.includes(parsed.preset)
+					? parsed.preset
+					: "magic";
 				this.scanOptions = {
 					preset: p,
 					whitenStrength: Math.max(25, Math.min(95, Number(parsed.whitenStrength) || 72)),
-					contrastStrength: Math.max(20, Math.min(95, Number(parsed.contrastStrength) || 68)),
-					sharpenStrength: Math.max(20, Math.min(85, Number(parsed.sharpenStrength) || 60)),
+					contrastStrength: Math.max(
+						20,
+						Math.min(95, Number(parsed.contrastStrength) || 68)
+					),
+					sharpenStrength: Math.max(
+						20,
+						Math.min(85, Number(parsed.sharpenStrength) || 60)
+					),
 				};
-				new Notice("已应用 AI 推荐的最佳扫描参数");
+				this.visionImageDirty = true;
+				new Notice("已应用 AI 推荐扫描参数");
 			}
 		} catch (e) {
 			new Notice(`AI 调参失败：${e instanceof Error ? e.message : String(e)}`);
@@ -967,14 +1471,10 @@ export class DraftSnapModal extends Modal {
 		}
 	}
 
-	// =========================================================================
-	// EXPORT & INSERT PURE SCANNED IMAGE
-	// =========================================================================
-
 	private async handleExportAndInsertImage(): Promise<void> {
 		if (!this.workingCanvas) return;
 		try {
-			this.setBusy(true, "正在生成全能高清扫描件并写入笔记...");
+			this.setBusy(true, "正在生成高清扫描图并写入笔记...");
 			const maxDim = this.callbacks.getSettings().maxWorkingDimension || 2200;
 			const finalCanvas = renderScannedCanvas(
 				this.workingCanvas,
@@ -991,345 +1491,6 @@ export class DraftSnapModal extends Modal {
 			new Notice(`插入图片失败：${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
-
-	// =========================================================================
-	// STAGE 2: AI VISION -> OBSIDIAN RICH TEXT PREVIEW & REFINEMENT WORKBENCH
-	// =========================================================================
-
-	private async handleConvertToRichText(): Promise<void> {
-		if (!this.workingCanvas) return;
-		const settings = this.callbacks.getSettings();
-		const validationErr = validateLLMSettings(settings);
-		if (validationErr) {
-			new Notice(validationErr);
-			this.callbacks.onOpenSettings();
-			return;
-		}
-
-		try {
-			this.setBusy(true, `正在使用 ${settings.modelName} 识别草稿公式与结构...`);
-			// Render high-clarity CamScanner enhanced canvas so faint pencil subscripts & curly braces are crystal clear to Vision LLM!
-			const cleanCanvas = renderScannedCanvas(
-				this.workingCanvas,
-				this.quad,
-				this.scanOptions.preset === "original"
-					? { preset: "magic", ...PRESET_DEFAULT_PARAMS.magic }
-					: this.scanOptions,
-				1800
-			);
-			this.visionImageUrl = canvasToVisionDataUrl(cleanCanvas, 1800);
-
-			const firstUserTurn: ChatTurn = {
-				role: "user",
-				text: buildInitialRecognitionPrompt(),
-				imageDataUrl: this.visionImageUrl,
-			};
-
-			const rawMd = await callVisionLLM(settings, [firstUserTurn]);
-			const sanitized = sanitizeObsidianMarkdown(rawMd);
-
-			this.chatTurns = [
-				firstUserTurn,
-				{ role: "assistant", text: sanitized },
-			];
-			this.markdownHistory = [];
-			this.markdownText = sanitized;
-			this.autoRepairedCurrentTurn = false;
-			this.stage = "richtext";
-			this.richSubTab = "preview";
-		} catch (err) {
-			new Notice(`AI 识别失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			this.setBusy(false);
-		}
-	}
-
-	private renderRichTextStage(root: HTMLElement): void {
-		// Top Navigation & View Mode Switcher
-		const topBar = root.createDiv({ cls: "draftsnap-subbar" });
-
-		const backBtn = topBar.createEl("button", {
-			cls: "draftsnap-chip-btn",
-		});
-		const backIcon = backBtn.createSpan({ cls: "draftsnap-chip-icon" });
-		setIcon(backIcon, "arrow-left");
-		backBtn.createSpan({ text: "返回改图/存纯图" });
-		backBtn.addEventListener("click", () => {
-			this.stage = "scan";
-			this.renderUI();
-		});
-
-		const segGroup = topBar.createDiv({ cls: "draftsnap-segmented" });
-		const previewTabBtn = segGroup.createEl("button", {
-			cls: `draftsnap-seg-btn ${this.richSubTab === "preview" ? "is-active" : ""}`,
-			text: "👁️ Obsidian 渲染预览",
-		});
-		previewTabBtn.addEventListener("click", () => {
-			this.richSubTab = "preview";
-			this.renderUI();
-		});
-
-		const sourceTabBtn = segGroup.createEl("button", {
-			cls: `draftsnap-seg-btn ${this.richSubTab === "source" ? "is-active" : ""}`,
-			text: "✏️ Markdown 源码",
-		});
-		sourceTabBtn.addEventListener("click", () => {
-			this.richSubTab = "source";
-			this.renderUI();
-		});
-
-		const refToggleBtn = topBar.createEl("button", {
-			cls: `draftsnap-chip-btn ${this.showReferenceImage ? "is-active" : ""}`,
-			text: this.showReferenceImage ? "隐藏原图" : "对照原图",
-		});
-		refToggleBtn.addEventListener("click", () => {
-			this.showReferenceImage = !this.showReferenceImage;
-			this.renderUI();
-		});
-
-		// Optional Collapsible Reference Image Strip
-		if (this.showReferenceImage && this.visionImageUrl) {
-			const refBox = root.createDiv({ cls: "draftsnap-ref-image-box" });
-			refBox.createEl("img", {
-				cls: "draftsnap-ref-img",
-				attr: { src: this.visionImageUrl, alt: "扫描草稿对照" },
-			});
-		}
-
-		// MathJax Error Self-Repair Banner (if any residual errors remain)
-		const errorBannerHost = root.createDiv({ cls: "draftsnap-error-banner-host" });
-
-		// Main Content Area: Native Obsidian Markdown Preview OR Direct Source Editor
-		const mainArea = root.createDiv({ cls: "draftsnap-richtext-body" });
-
-		if (this.richSubTab === "preview") {
-			const renderedBox = mainArea.createDiv({
-				cls: "draftsnap-markdown-preview markdown-rendered",
-			});
-			void this.renderObsidianPreviewAndVerifyMath(renderedBox, errorBannerHost);
-		} else {
-			const textarea = mainArea.createEl("textarea", {
-				cls: "draftsnap-source-editor",
-				attr: {
-					spellcheck: "false",
-					placeholder: "在此可直接手动编辑 Markdown 与 LaTeX 公式...",
-				},
-			});
-			textarea.value = this.markdownText;
-			textarea.addEventListener("input", () => {
-				this.markdownText = textarea.value;
-			});
-		}
-
-		// Quick Tweak Chips + AI Conversational Refinement Input
-		const aiTweakPanel = root.createDiv({ cls: "draftsnap-ai-panel" });
-
-		const quickChipsRow = aiTweakPanel.createDiv({ cls: "draftsnap-quick-chips" });
-		for (const item of QUICK_TWEAK_PRESETS) {
-			const chip = quickChipsRow.createEl("button", {
-				cls: "draftsnap-quick-pill",
-				text: item.label,
-			});
-			chip.addEventListener("click", () => {
-				void this.applyAIRefinement(item.prompt);
-			});
-		}
-
-		const chatRow = aiTweakPanel.createDiv({ cls: "draftsnap-chat-row" });
-		const chatInput = chatRow.createEl("input", {
-			type: "text",
-			cls: "draftsnap-chat-input",
-			attr: {
-				placeholder: "告诉 AI 怎么微调（例如：把第2个公式下标改为 V_GS、补充推导说明）...",
-			},
-		});
-
-		const sendBtn = chatRow.createEl("button", {
-			cls: "draftsnap-btn draftsnap-btn-accent",
-			text: "AI 微调",
-		});
-
-		const triggerSend = () => {
-			const instruction = chatInput.value.trim();
-			if (!instruction) {
-				new Notice("请输入微调要求，或点击上方快捷指令标签");
-				return;
-			}
-			chatInput.value = "";
-			void this.applyAIRefinement(instruction);
-		};
-
-		sendBtn.addEventListener("click", triggerSend);
-		chatInput.addEventListener("keydown", (e: KeyboardEvent) => {
-			if (e.key === "Enter" && !e.isComposing) {
-				e.preventDefault();
-				triggerSend();
-			}
-		});
-
-		if (this.markdownHistory.length > 0) {
-			const undoBtn = chatRow.createEl("button", {
-				cls: "draftsnap-chip-btn",
-				text: "↩ 撤销",
-				attr: { title: "退回上一次修改前的内容" },
-			});
-			undoBtn.addEventListener("click", () => {
-				const prev = this.markdownHistory.pop();
-				if (prev !== undefined) {
-					this.markdownText = prev;
-					this.renderUI();
-				}
-			});
-		}
-
-		// Bottom Footer Actions
-		const footer = root.createDiv({ cls: "draftsnap-footer" });
-
-		const copyBtn = footer.createEl("button", {
-			cls: "draftsnap-btn draftsnap-btn-secondary",
-		});
-		const copyIcon = copyBtn.createSpan({ cls: "draftsnap-btn-icon" });
-		setIcon(copyIcon, "copy");
-		copyBtn.createSpan({ text: "复制 Markdown" });
-		copyBtn.addEventListener("click", async () => {
-			await navigator.clipboard.writeText(this.markdownText);
-			new Notice("已复制到剪贴板");
-		});
-
-		const insertMdBtn = footer.createEl("button", {
-			cls: "draftsnap-btn draftsnap-btn-primary mod-cta",
-		});
-		const checkIcon = insertMdBtn.createSpan({ cls: "draftsnap-btn-icon" });
-		setIcon(checkIcon, "check");
-		insertMdBtn.createSpan({ text: "确认插入当前笔记" });
-		insertMdBtn.addEventListener("click", async () => {
-			try {
-				const finalClean = sanitizeObsidianMarkdown(this.markdownText);
-				await this.callbacks.onInsertMarkdown(finalClean);
-				new Notice("✅ 富文本笔记已插入光标位置");
-				this.close();
-			} catch (err) {
-				new Notice(`插入笔记失败：${err instanceof Error ? err.message : String(err)}`);
-			}
-		});
-	}
-
-	/**
-	 * Renders Markdown via Obsidian's native MarkdownRenderer and inspects DOM for MathJax errors (`mjx-merror`).
-	 * Automatically runs 1-shot AI self-healing if broken LaTeX is detected!
-	 */
-	private async renderObsidianPreviewAndVerifyMath(
-		container: HTMLElement,
-		bannerHost: HTMLElement
-	): Promise<void> {
-		container.empty();
-		bannerHost.empty();
-
-		const sourcePath = this.callbacks.getActiveSourcePath();
-		await MarkdownRenderer.render(
-			this.app,
-			this.markdownText || "*（暂无内容）*",
-			container,
-			sourcePath,
-			this.renderComponent
-		);
-
-		// Allow MathJax async typesetting microtask to settle
-		await new Promise((r) => window.setTimeout(r, 80));
-
-		const errorNodes = Array.from(
-			container.querySelectorAll("mjx-merror, .math-error, span.mjx-error")
-		);
-		const brokenSnippets = errorNodes
-			.map((el) => (el.getAttribute("title") || el.textContent || "").trim())
-			.filter(Boolean);
-
-		this.detectedMathErrors = brokenSnippets;
-
-		if (brokenSnippets.length > 0) {
-			if (!this.autoRepairedCurrentTurn && !this.isBusy) {
-				this.autoRepairedCurrentTurn = true;
-				void this.autoRepairBrokenMath(brokenSnippets);
-				return;
-			}
-
-			const warnBar = bannerHost.createDiv({ cls: "draftsnap-math-warn" });
-			warnBar.createSpan({
-				text: `⚠️ 检测到 ${brokenSnippets.length} 处公式语法异常`,
-			});
-			const fixBtn = warnBar.createEl("button", {
-				cls: "draftsnap-chip-btn",
-				text: "🔧 让 AI 定点修复公式",
-			});
-			fixBtn.addEventListener("click", () => {
-				void this.autoRepairBrokenMath(brokenSnippets);
-			});
-		}
-	}
-
-	private async autoRepairBrokenMath(brokenSnippets: string[]): Promise<void> {
-		const settings = this.callbacks.getSettings();
-		try {
-			this.setBusy(true, "检测到公式语法异常，正在自动修复 LaTeX...");
-			const repairPrompt = buildMathErrorRepairPrompt(this.markdownText, brokenSnippets);
-			const turns: ChatTurn[] = [
-				...this.chatTurns,
-				{ role: "user", text: repairPrompt },
-			];
-			const repairedRaw = await callVisionLLM(settings, turns);
-			const sanitized = sanitizeObsidianMarkdown(repairedRaw);
-
-			this.markdownHistory.push(this.markdownText);
-			this.markdownText = sanitized;
-			this.chatTurns = [...turns, { role: "assistant", text: sanitized }];
-			new Notice("已自动修复公式语法");
-		} catch (err) {
-			new Notice(`公式自动修复未成功，可切换至源码手动微调：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			this.setBusy(false);
-		}
-	}
-
-	private async applyAIRefinement(instruction: string): Promise<void> {
-		const settings = this.callbacks.getSettings();
-		const err = validateLLMSettings(settings);
-		if (err) {
-			new Notice(err);
-			return;
-		}
-
-		try {
-			this.setBusy(true, "AI 正在根据你的要求调整排版与内容...");
-			const prompt = buildRefinementPrompt(this.markdownText, instruction);
-			// Keep original image turn + latest refinement context concise so token usage stays fast and lean
-			const baseImageTurn: ChatTurn[] = this.visionImageUrl
-				? [{ role: "user", text: buildInitialRecognitionPrompt(), imageDataUrl: this.visionImageUrl }]
-				: [];
-
-			const turns: ChatTurn[] = [
-				...baseImageTurn,
-				...(baseImageTurn.length > 0 ? [{ role: "assistant" as const, text: this.markdownText }] : []),
-				{ role: "user", text: prompt },
-			];
-
-			const updatedRaw = await callVisionLLM(settings, turns);
-			const sanitized = sanitizeObsidianMarkdown(updatedRaw);
-
-			this.markdownHistory.push(this.markdownText);
-			this.markdownText = sanitized;
-			this.chatTurns = [...turns, { role: "assistant", text: sanitized }];
-			this.autoRepairedCurrentTurn = false;
-			this.richSubTab = "preview";
-		} catch (e) {
-			new Notice(`AI 微调失败：${e instanceof Error ? e.message : String(e)}`);
-		} finally {
-			this.setBusy(false);
-		}
-	}
-
-	// =========================================================================
-	// UI WIDGET HELPERS
-	// =========================================================================
 
 	private createSmallToolBtn(
 		parent: HTMLElement,
@@ -1371,4 +1532,10 @@ export class DraftSnapModal extends Modal {
 			onChange(v);
 		});
 	}
+}
+
+function formatTimeHHMM(): string {
+	const d = new Date();
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }

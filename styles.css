@@ -1,35 +1,42 @@
 /* ==========================================================================
-   DraftSnap 拍草稿 - Mobile & Desktop Responsive Styles
+   DraftSnap 拍草稿 - Mobile-First Zero-Overflow & Purple Action UI
    ========================================================================== */
 
+.modal.draftsnap-modal,
+.modal.draftsnap-modal *,
+.modal.draftsnap-modal *::before,
+.modal.draftsnap-modal *::after {
+	box-sizing: border-box;
+}
+
 .modal.draftsnap-modal {
-	width: min(940px, 95vw);
-	max-width: 940px;
-	height: min(860px, 92vh);
-	max-height: 92vh;
-	padding: 0;
+	width: min(920px, 94vw);
+	max-width: 94vw;
+	height: min(850px, 90vh);
+	max-height: 90vh;
+	padding: 0 !important;
+	margin: auto;
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
 	border-radius: 14px;
 }
 
-/* Hide Obsidian's default floating modal close button because we render our own clean header bar */
+/* Hide Obsidian's default floating close button because our top header has a dedicated close button */
 .modal.draftsnap-modal > .modal-close-button {
-	display: none;
+	display: none !important;
 }
 
-/* Fullscreen safe-area layout on Obsidian Mobile (iOS / Android) */
+/* Bulletproof Mobile Viewport Fit: stays strictly inside Obsidian Mobile's usable container without overflowing bottom or right edges */
 .modal.draftsnap-modal.draftsnap-is-mobile,
-.is-mobile .modal.draftsnap-modal {
-	width: 100vw;
-	max-width: 100vw;
-	height: 100dvh;
-	max-height: 100dvh;
-	border-radius: 0;
-	margin: 0;
-	padding-top: env(safe-area-inset-top, 0px);
-	padding-bottom: env(safe-area-inset-bottom, 0px);
+.is-mobile .modal.draftsnap-modal,
+.is-phone .modal.draftsnap-modal {
+	width: calc(100vw - 12px) !important;
+	max-width: calc(100% - 8px) !important;
+	height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px) !important;
+	max-height: calc(100% - 12px) !important;
+	margin: auto !important;
+	border-radius: 12px !important;
 }
 
 .draftsnap-content {
@@ -37,8 +44,11 @@
 	display: flex;
 	flex-direction: column;
 	flex: 1 1 auto;
+	width: 100%;
+	max-width: 100%;
 	height: 100%;
 	min-height: 0;
+	min-width: 0;
 	padding: 0 !important;
 	overflow: hidden;
 	background: var(--background-primary);
@@ -49,97 +59,120 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 10px 14px;
+	gap: 8px;
+	padding: 8px 12px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	flex-shrink: 0;
+	width: 100%;
+	min-width: 0;
 }
 
 .draftsnap-title-group {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
 	font-weight: 600;
-	font-size: 15px;
+	font-size: 14.5px;
 	color: var(--text-normal);
+	min-width: 0;
+	overflow: hidden;
+}
+
+.draftsnap-title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .draftsnap-logo-icon {
 	display: inline-flex;
 	align-items: center;
-	color: var(--interactive-accent);
+	color: #8b5cf6;
+	flex-shrink: 0;
 }
 
 .draftsnap-header-actions {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 4px;
+	flex-shrink: 0;
 }
 
 .draftsnap-icon-btn {
-	padding: 6px;
+	padding: 5px;
 	border-radius: 8px;
 }
 
-/* Subbar: Segmented control + tool chips */
+/* Subbar: Single-line horizontally scrollable on narrow phones so it never overflows */
 .draftsnap-subbar {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	flex-wrap: wrap;
-	gap: 8px;
-	padding: 8px 12px;
+	gap: 6px;
+	padding: 6px 10px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
 	flex-shrink: 0;
+	width: 100%;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.draftsnap-subbar::-webkit-scrollbar {
+	display: none;
 }
 
 .draftsnap-segmented {
 	display: inline-flex;
 	background: var(--background-secondary);
-	padding: 3px;
-	border-radius: 9px;
+	padding: 2px;
+	border-radius: 8px;
 	border: 1px solid var(--background-modifier-border);
+	flex-shrink: 0;
 }
 
 .draftsnap-seg-btn {
-	border: none;
+	border: none !important;
 	background: transparent;
 	color: var(--text-muted);
-	font-size: 13px;
+	font-size: 12.5px;
 	font-weight: 500;
-	padding: 5px 12px;
-	border-radius: 7px;
+	padding: 4px 9px;
+	border-radius: 6px;
 	cursor: pointer;
 	box-shadow: none !important;
 	height: auto;
+	min-height: 28px;
+	white-space: nowrap;
 }
 
 .draftsnap-seg-btn.is-active {
-	background: var(--interactive-accent);
-	color: var(--text-on-accent);
+	background: #7c3aed !important;
+	color: #ffffff !important;
 	font-weight: 600;
+}
+
+.draftsnap-waiting-badge {
+	font-size: 12px;
+	color: var(--text-muted);
+	white-space: nowrap;
 }
 
 .draftsnap-tool-chips {
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	overflow-x: auto;
-	max-width: 100%;
-	scrollbar-width: none;
-}
-
-.draftsnap-tool-chips::-webkit-scrollbar {
-	display: none;
+	gap: 5px;
+	flex-shrink: 0;
 }
 
 .draftsnap-chip-btn {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
-	padding: 5px 10px;
-	font-size: 12.5px;
+	gap: 3px;
+	padding: 4px 8px;
+	font-size: 12px;
 	border-radius: 7px;
 	border: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
@@ -147,6 +180,7 @@
 	cursor: pointer;
 	white-space: nowrap;
 	height: auto;
+	min-height: 28px;
 }
 
 .draftsnap-chip-btn:hover {
@@ -154,8 +188,9 @@
 }
 
 .draftsnap-chip-btn.is-active {
-	border-color: var(--interactive-accent);
-	color: var(--interactive-accent);
+	border-color: #8b5cf6;
+	color: #8b5cf6;
+	font-weight: 600;
 }
 
 .draftsnap-chip-icon {
@@ -164,15 +199,68 @@
 }
 
 .draftsnap-chip-icon svg {
-	width: 14px;
-	height: 14px;
+	width: 13px;
+	height: 13px;
+}
+
+/* Multi-Version Selector Bar */
+.draftsnap-version-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	background: var(--background-secondary);
+	border-bottom: 1px solid var(--background-modifier-border);
+	flex-shrink: 0;
+	width: 100%;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.draftsnap-version-bar::-webkit-scrollbar {
+	display: none;
+}
+
+.draftsnap-version-bar-label {
+	font-size: 12px;
+	color: var(--text-muted);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.draftsnap-version-pills {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.draftsnap-version-pill {
+	padding: 3px 11px;
+	border-radius: 14px;
+	font-size: 12px;
+	font-weight: 600;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	cursor: pointer;
+	white-space: nowrap;
+	height: auto;
+	min-height: 26px;
+}
+
+.draftsnap-version-pill.is-selected {
+	background: #7c3aed !important;
+	border-color: #7c3aed !important;
+	color: #ffffff !important;
 }
 
 /* Interactive Canvas & Zoom Viewport */
 .draftsnap-viewport {
 	position: relative;
 	flex: 1 1 auto;
-	min-height: 200px;
+	min-height: 150px;
+	width: 100%;
 	background: #141619;
 	display: flex;
 	align-items: center;
@@ -185,10 +273,6 @@
 .draftsnap-viewport.is-zoomable {
 	touch-action: none;
 	cursor: grab;
-}
-
-.draftsnap-viewport.is-zoomable:active {
-	cursor: grabbing;
 }
 
 .draftsnap-crop-canvas {
@@ -204,7 +288,7 @@
 	justify-content: center;
 	max-width: 100%;
 	max-height: 100%;
-	padding: 12px;
+	padding: 10px;
 	transform-origin: center center;
 	will-change: transform;
 }
@@ -222,20 +306,23 @@
 
 /* CamScanner Filter Panel */
 .draftsnap-filter-panel {
-	padding: 8px 12px;
+	padding: 7px 10px;
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 6px;
 	flex-shrink: 0;
+	width: 100%;
+	min-width: 0;
 }
 
 .draftsnap-preset-row {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
 	overflow-x: auto;
+	width: 100%;
 	scrollbar-width: none;
 }
 
@@ -246,10 +333,10 @@
 .draftsnap-preset-pill {
 	display: inline-flex;
 	align-items: center;
-	gap: 5px;
-	padding: 6px 12px;
-	border-radius: 18px;
-	font-size: 13px;
+	gap: 4px;
+	padding: 5px 10px;
+	border-radius: 16px;
+	font-size: 12.5px;
 	font-weight: 500;
 	border: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
@@ -257,19 +344,21 @@
 	cursor: pointer;
 	white-space: nowrap;
 	height: auto;
+	min-height: 30px;
+	flex-shrink: 0;
 }
 
 .draftsnap-preset-pill.is-selected {
-	border-color: var(--interactive-accent);
-	background: var(--interactive-accent);
-	color: var(--text-on-accent);
+	border-color: #7c3aed !important;
+	background: #7c3aed !important;
+	color: #ffffff !important;
 }
 
 .draftsnap-pill-badge {
-	font-size: 10.5px;
+	font-size: 10px;
 	padding: 1px 5px;
 	border-radius: 6px;
-	background: rgba(255, 255, 255, 0.22);
+	background: rgba(255, 255, 255, 0.24);
 }
 
 .draftsnap-preset-pill:not(.is-selected) .draftsnap-pill-badge {
@@ -281,48 +370,59 @@
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
-	gap: 12px;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
 }
 
 .draftsnap-slider-group {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	flex: 1 1 180px;
+	gap: 6px;
+	flex: 1 1 125px;
+	min-width: 0;
 }
 
 .draftsnap-slider-label {
-	font-size: 12px;
+	font-size: 11.5px;
 	color: var(--text-muted);
-	min-width: 86px;
+	min-width: 58px;
 	white-space: nowrap;
+	flex-shrink: 0;
 }
 
 .draftsnap-slider {
-	flex: 1 1 auto;
+	flex: 1 1 0;
+	min-width: 50px;
+	width: 100%;
 	cursor: pointer;
 }
 
 .draftsnap-crop-hint {
-	font-size: 12px;
+	font-size: 11.5px;
 	color: var(--text-muted);
-	line-height: 1.4;
+	line-height: 1.35;
 }
 
-/* Stage 2: Rich Text Preview & Source Editor */
+/* Stage 2: Rich Text & Conversational Multi-Version Body */
 .draftsnap-ref-image-box {
-	max-height: 175px;
+	max-height: 140px;
 	overflow: auto;
 	background: #141619;
 	display: flex;
 	justify-content: center;
-	padding: 8px;
+	padding: 6px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	flex-shrink: 0;
 }
 
+.draftsnap-ref-image-box.is-initial {
+	max-height: 190px;
+}
+
 .draftsnap-ref-img {
-	max-height: 158px;
+	max-height: 175px;
+	max-width: 100%;
 	width: auto;
 	object-fit: contain;
 	border-radius: 4px;
@@ -332,33 +432,71 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 10px;
-	padding: 6px 12px;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 6px 10px;
 	background: rgba(230, 150, 30, 0.14);
 	border-bottom: 1px solid rgba(230, 150, 30, 0.35);
 	color: var(--text-normal);
-	font-size: 12.5px;
+	font-size: 12px;
 }
 
 .draftsnap-richtext-body {
 	flex: 1 1 auto;
-	min-height: 180px;
+	min-height: 110px;
+	width: 100%;
+	min-width: 0;
 	overflow-y: auto;
+	overflow-x: hidden;
 	display: flex;
 	flex-direction: column;
 	background: var(--background-primary);
 }
 
-.draftsnap-markdown-preview {
-	padding: 16px 20px;
-	user-select: text;
-	-webkit-user-select: text;
-	line-height: 1.68;
-	font-size: 15px;
-	overflow-x: auto;
+.draftsnap-chat-welcome {
+	margin: auto;
+	padding: 18px 16px;
+	max-width: 480px;
+	text-align: center;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
 }
 
-/* Ensure MathJax long formulas scroll cleanly on mobile instead of clipping */
+.draftsnap-welcome-title {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+.draftsnap-welcome-desc {
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: var(--text-muted);
+}
+
+.draftsnap-current-ver-banner {
+	font-size: 11.5px;
+	color: var(--text-muted);
+	background: var(--background-secondary-alt);
+	padding: 5px 12px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.draftsnap-markdown-preview {
+	padding: 12px 14px;
+	user-select: text;
+	-webkit-user-select: text;
+	line-height: 1.65;
+	font-size: 14.5px;
+	overflow-x: auto;
+	width: 100%;
+}
+
 .draftsnap-markdown-preview mjx-container[display="true"] {
 	overflow-x: auto;
 	overflow-y: hidden;
@@ -366,15 +504,100 @@
 	padding: 4px 0;
 }
 
+/* Conversation History Cards */
+.draftsnap-chat-timeline {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	padding: 12px;
+}
+
+.draftsnap-turn-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.draftsnap-bubble-user {
+	align-self: flex-end;
+	max-width: 88%;
+	background: rgba(124, 58, 237, 0.14);
+	border: 1px solid rgba(124, 58, 237, 0.32);
+	border-radius: 12px 12px 2px 12px;
+	padding: 7px 11px;
+}
+
+.draftsnap-bubble-meta {
+	display: block;
+	font-size: 10.5px;
+	color: var(--text-muted);
+	margin-bottom: 2px;
+}
+
+.draftsnap-bubble-text {
+	font-size: 13px;
+	color: var(--text-normal);
+	word-break: break-word;
+}
+
+.draftsnap-version-card {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	background: var(--background-secondary);
+	padding: 9px 11px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.draftsnap-version-card.is-selected {
+	border-color: #7c3aed;
+	box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.3);
+}
+
+.draftsnap-version-card-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.draftsnap-version-card-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+.draftsnap-version-card-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.draftsnap-version-snippet {
+	margin: 0 !important;
+	padding: 7px 9px !important;
+	border-radius: 6px;
+	background: var(--background-primary);
+	font-size: 12px;
+	line-height: 1.45;
+	max-height: 110px;
+	overflow: hidden;
+	white-space: pre-wrap;
+	word-break: break-word;
+	color: var(--text-muted);
+}
+
 .draftsnap-source-editor {
 	flex: 1 1 auto;
 	width: 100%;
-	min-height: 220px;
+	min-height: 150px;
 	border: none !important;
 	border-radius: 0 !important;
-	padding: 14px 16px;
+	padding: 12px 14px;
 	font-family: var(--font-monospace);
-	font-size: 13.5px;
+	font-size: 13px;
 	line-height: 1.55;
 	resize: none;
 	background: var(--background-primary);
@@ -386,15 +609,17 @@
 	outline: none !important;
 }
 
-/* AI Tweak Bar */
+/* AI Conversational Input Panel */
 .draftsnap-ai-panel {
-	padding: 8px 12px;
+	padding: 7px 10px;
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 6px;
 	flex-shrink: 0;
+	width: 100%;
+	min-width: 0;
 }
 
 .draftsnap-quick-chips {
@@ -402,6 +627,7 @@
 	align-items: center;
 	gap: 6px;
 	overflow-x: auto;
+	width: 100%;
 	scrollbar-width: none;
 }
 
@@ -410,79 +636,124 @@
 }
 
 .draftsnap-quick-pill {
-	padding: 4px 10px;
+	padding: 4px 9px;
 	border-radius: 14px;
-	font-size: 12px;
+	font-size: 11.5px;
 	border: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
 	color: var(--text-muted);
 	cursor: pointer;
 	white-space: nowrap;
 	height: auto;
+	min-height: 26px;
+	flex-shrink: 0;
 }
 
 .draftsnap-quick-pill:hover {
 	color: var(--text-normal);
-	border-color: var(--interactive-accent);
+	border-color: #8b5cf6;
 }
 
 .draftsnap-chat-row {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
+	width: 100%;
+	min-width: 0;
 }
 
 .draftsnap-chat-input {
-	flex: 1 1 auto;
-	min-width: 0;
+	flex: 1 1 0 !important;
+	min-width: 0 !important;
+	width: 0 !important;
 	height: 36px;
 	border-radius: 8px;
-	padding: 0 12px;
-	font-size: 13.5px;
+	padding: 0 10px;
+	font-size: 13px;
 }
 
-/* Footer Primary Buttons */
+.draftsnap-send-btn {
+	flex: 0 0 auto !important;
+	height: 36px !important;
+	padding: 0 12px !important;
+	border-radius: 8px !important;
+	font-size: 12.5px !important;
+	font-weight: 600 !important;
+	white-space: nowrap !important;
+	cursor: pointer;
+}
+
+/* ==========================================================================
+   Footer: Strictly 50/50 Two-Column CSS Grid + Both Buttons Unified Purple!
+   ========================================================================== */
 .draftsnap-footer {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	padding: 10px 12px;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+	padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px;
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	flex-shrink: 0;
 }
 
 .draftsnap-btn {
-	flex: 1 1 0;
+	width: 100%;
+	min-width: 0 !important;
+	max-width: 100%;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 6px;
-	height: 40px;
-	padding: 0 14px;
-	border-radius: 9px;
-	font-size: 13.5px;
-	font-weight: 600;
+	gap: 5px;
+	min-height: 40px;
+	height: auto !important;
+	padding: 7px 8px !important;
+	border-radius: 9px !important;
+	font-size: 13px !important;
+	font-weight: 600 !important;
+	line-height: 1.25;
+	white-space: normal !important;
+	text-align: center;
 	cursor: pointer;
+	overflow: hidden;
 }
 
-.draftsnap-btn-accent {
-	flex: 0 0 auto;
-	height: 36px;
-	background: var(--interactive-accent);
-	color: var(--text-on-accent);
-	border: none;
+/* Unified Purple Primary Button Style (for BOTH left and right buttons!) */
+.draftsnap-btn-purple {
+	background-color: #7c3aed !important;
+	background-image: linear-gradient(180deg, #8b5cf6 0%, #7c3aed 100%) !important;
+	color: #ffffff !important;
+	border: 1px solid #6d28d9 !important;
+	box-shadow: 0 2px 6px rgba(124, 58, 237, 0.28) !important;
+}
+
+.draftsnap-btn-purple:hover {
+	background-color: #6d28d9 !important;
+	background-image: linear-gradient(180deg, #7c3aed 0%, #6d28d9 100%) !important;
+	color: #ffffff !important;
+}
+
+.draftsnap-btn-purple:active {
+	background-color: #5b21b6 !important;
+	background-image: none !important;
+	transform: translateY(1px);
+}
+
+.draftsnap-btn-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .draftsnap-btn-icon {
 	display: inline-flex;
 	align-items: center;
+	flex-shrink: 0;
 }
 
 .draftsnap-btn-icon svg {
-	width: 16px;
-	height: 16px;
+	width: 15px;
+	height: 15px;
 }
 
 /* Busy Spinner Overlay */
@@ -501,27 +772,27 @@
 	background: var(--background-primary);
 	border: 1px solid var(--background-modifier-border);
 	border-radius: 12px;
-	padding: 18px 24px;
+	padding: 16px 20px;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	gap: 12px;
+	gap: 10px;
 	box-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
 	max-width: 85%;
 	text-align: center;
 }
 
 .draftsnap-spinner {
-	width: 28px;
-	height: 28px;
+	width: 26px;
+	height: 26px;
 	border: 3px solid var(--background-modifier-border);
-	border-top-color: var(--interactive-accent);
+	border-top-color: #8b5cf6;
 	border-radius: 50%;
 	animation: draftsnap-spin 0.8s linear infinite;
 }
 
 .draftsnap-busy-text {
-	font-size: 13.5px;
+	font-size: 13px;
 	font-weight: 500;
 	color: var(--text-normal);
 }
@@ -540,18 +811,20 @@
 	color: var(--text-muted);
 }
 
-/* Mobile compact adjustments */
-@media (max-width: 600px) {
+@media (max-width: 480px) {
+	.draftsnap-header {
+		padding: 7px 10px;
+	}
+	.draftsnap-title-group {
+		font-size: 13.5px;
+	}
 	.draftsnap-footer {
-		padding: 8px 10px;
-		gap: 8px;
+		gap: 6px;
+		padding: 7px 8px calc(7px + env(safe-area-inset-bottom, 0px)) 8px;
 	}
 	.draftsnap-btn {
-		font-size: 12.5px;
-		padding: 0 8px;
-		height: 42px;
-	}
-	.draftsnap-markdown-preview {
-		padding: 12px 14px;
+		font-size: 12.5px !important;
+		padding: 6px 6px !important;
+		min-height: 39px;
 	}
 }
