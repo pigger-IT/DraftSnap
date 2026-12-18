@@ -1,0 +1,8 @@
+node_modules/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+data.json
+.env
+.env.local
+main.js.map

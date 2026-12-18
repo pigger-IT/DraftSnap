@@ -1,0 +1,32 @@
+{
+	"name": "obsidian-draft-snap",
+	"version": "1.0.0",
+	"description": "Mobile-ready handwritten draft scanner (CamScanner-grade shadow removal & perspective crop) and AI-powered Obsidian Markdown/LaTeX converter.",
+	"main": "main.js",
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"deploy": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production --deploy",
+		"test": "vitest run"
+	},
+	"keywords": [
+		"obsidian",
+		"plugin",
+		"mobile",
+		"scanner",
+		"ocr",
+		"latex",
+		"handwriting"
+	],
+	"author": "DraftSnap",
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^20.14.0",
+		"builtin-modules": "^4.0.0",
+		"esbuild": "^0.23.1",
+		"obsidian": "^1.7.2",
+		"tslib": "^2.7.0",
+		"typescript": "^5.5.4",
+		"vitest": "^2.1.1"
+	}
+}
